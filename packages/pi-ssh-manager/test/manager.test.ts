@@ -6,8 +6,7 @@ import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerSshManager } from "../src/index.ts";
-import { SshManager } from "../src/manager.ts";
+import { registerSshManager, SshManager } from "../src/index.ts";
 
 const execute = promisify(execFile);
 

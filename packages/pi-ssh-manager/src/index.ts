@@ -1,12 +1,38 @@
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { SshManager, type SshManagerOptions } from "./manager.ts";
-import type { SshHostPatch } from "./model.ts";
+import {
+  SshManager,
+  SshManagerError,
+  type SshHostPatch,
+  type SshManagerOptions,
+} from "../../core/src/index.ts";
 
-export { readSshConfig, resolveSshHost, type ResolvedSshHost, type SshConfigReadOptions, type SshConfigSnapshot, type SshConfigSource, type SshHostSummary } from "./config-reader.ts";
-export { SshManager, type SshManagerOptions } from "./manager.ts";
-export { getSshPaths, normalizeHost, normalizeOptions, quoteSshPath, renderSshConfig, validateAlias, type SshHostPatch, type SshHostRecord, type SshPaths, type SshStore } from "./model.ts";
+export {
+  readSshConfig,
+  resolveSshHost,
+  type ResolvedSshHost,
+  type SshConfigReadOptions,
+  type SshConfigSnapshot,
+  type SshConfigSource,
+  type SshHostSummary,
+  type WarningCategory,
+} from "../../core/src/index.ts";
+export { SshManager, SshManagerError, type SshManagerLocale, type SshManagerOptions } from "../../core/src/index.ts";
+export {
+  getSshPaths,
+  normalizeHost,
+  normalizeOptions,
+  quoteSshPath,
+  renderSshConfig,
+  validateAlias,
+  type RenderSshConfigOptions,
+  type SshHostPatch,
+  type SshHostRecord,
+  type SshPaths,
+  type SshPathsOptions,
+  type SshStore,
+} from "../../core/src/index.ts";
 
 function stringEnum<T extends readonly string[]>(
   values: T,
@@ -58,7 +84,7 @@ function result(data: Record<string, unknown>) {
 }
 
 function required(value: string | undefined, field: string): string {
-  if (!value?.trim()) throw new Error(`[REQUIRED] 缺少 ${field}。`);
+  if (!value?.trim()) throw new SshManagerError("REQUIRED", `缺少 ${field}。`);
   return value.trim();
 }
 
@@ -117,7 +143,7 @@ async function manageHost(manager: SshManager, ctx: ExtensionContext) {
 }
 
 export function registerSshManager(pi: ExtensionAPI, options: SshManagerOptions = {}): void {
-  const manager = new SshManager(options);
+  const manager = new SshManager({ locale: "zh", directoryName: "pi-ssh-manager", markerName: "pi-ssh-manager", ...options });
   pi.registerTool({
     name: "ssh_manager",
     label: "ssh_manager",

@@ -4,12 +4,13 @@ on:
   push:
     tags:
       - "v*.*.*"
+      - "pi-v*.*.*"
+      - "mcp-v*.*.*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
-        required: false
-        default: "v0.1.0"
+        description: "Release tag (e.g. v0.2.0, pi-v0.2.0, mcp-v0.1.0)"
+        required: true
 
 permissions:
   contents: write
@@ -42,7 +43,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run typecheck and tests
+      - name: Run typecheck, build, and tests
         run: npm run check
 
       - name: Extract changelog notes
@@ -50,8 +51,14 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}";
-            const version = tag.replace(/^v/, "");
-            const content = fs.readFileSync("CHANGELOG.md", "utf8");
+            let changelogPath = "CHANGELOG.md";
+            if (tag.startsWith("pi-v") && fs.existsSync("packages/pi-ssh-manager/CHANGELOG.md")) {
+              changelogPath = "packages/pi-ssh-manager/CHANGELOG.md";
+            } else if (tag.startsWith("mcp-v") && fs.existsSync("packages/ssh-manager-mcp/CHANGELOG.md")) {
+              changelogPath = "packages/ssh-manager-mcp/CHANGELOG.md";
+            }
+            const version = tag.replace(/^(?:pi-|mcp-)?v/, "");
+            const content = fs.readFileSync(changelogPath, "utf8");
             const lines = content.split(/\r?\n/);
             let capturing = false;
             const out = [];
@@ -78,15 +85,25 @@ jobs:
             gh release create "$TAG" --title "$TAG" --notes-file release-notes.md
           fi
 
-      - name: Publish to npm
+      - name: Publish packages to npm
         if: ${{ env.NPM_TOKEN != '' }}
         env:
           NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
         run: |
-          NAME=$(node -p "require('./package.json').name")
-          VERSION=$(node -p "require('./package.json').version")
-          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
-            echo "$NAME@$VERSION 已存在于 npm，跳过重复发布"
-            exit 0
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          if [[ "$TAG" == pi-v* ]]; then
+            TARGETS=("packages/pi-ssh-manager")
+          elif [[ "$TAG" == mcp-v* ]]; then
+            TARGETS=("packages/ssh-manager-mcp")
+          else
+            TARGETS=("packages/pi-ssh-manager" "packages/ssh-manager-mcp")
           fi
-          npm publish --provenance --access public
+          for PKG in "${TARGETS[@]}"; do
+            NAME=$(node -p "require('./$PKG/package.json').name")
+            VERSION=$(node -p "require('./$PKG/package.json').version")
+            if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+              echo "$NAME@$VERSION 已存在于 npm，跳过重复发布"
+              continue
+            fi
+            npm publish "./$PKG" --provenance --access public
+          done

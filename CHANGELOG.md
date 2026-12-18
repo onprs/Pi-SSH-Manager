@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- 新增独立 MCP Server 包 `ssh-manager-mcp`（`0.1.0`），为 Pi 之外的 Agent 提供 `ssh_list_hosts`、`ssh_get_host`、`ssh_upsert_host`、`ssh_delete_host` 与 `ssh_import_config` 工具，支持 `--readonly`、`--data-dir` 与 `--home-dir` 选项。
+- 新增仓库根目录 `AGENTS.md` 智能体安装与配置指南。
+
+### Improved
+
+- 新增多进程并发读写同一 SSH 配置目录时的文件互斥保护，`pi-ssh-manager` 与 `ssh-manager-mcp` 可在同一 `~/.ssh/config` 中通过各自独立区块共存。
+
 ## [0.2.0] - 2026-11-22
 
 ### Changed

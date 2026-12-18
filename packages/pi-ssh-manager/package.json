@@ -1,0 +1,56 @@
+{
+  "name": "pi-ssh-manager",
+  "version": "0.3.0",
+  "description": "SSH host query and OpenSSH configuration manager extension for Pi",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/onprs/Pi-SSH-Manager.git",
+    "directory": "packages/pi-ssh-manager"
+  },
+  "homepage": "https://github.com/onprs/Pi-SSH-Manager#readme",
+  "bugs": {
+    "url": "https://github.com/onprs/Pi-SSH-Manager/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "ssh",
+    "openssh",
+    "ssh-config"
+  ],
+  "main": "./dist/pi-ssh-manager/src/index.js",
+  "types": "./dist/pi-ssh-manager/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/pi-ssh-manager/src/index.d.ts",
+      "import": "./dist/pi-ssh-manager/src/index.js"
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./dist/pi-ssh-manager/src/index.js"
+    ],
+    "changelogPath": "./CHANGELOG.md"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && node ../../node_modules/typescript/bin/tsc -p ./tsconfig.build.json",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p ./tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --test ./test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

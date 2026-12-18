@@ -1,12 +1,16 @@
 {
-  "name": "pi-ssh-manager",
-  "version": "0.2.0",
-  "description": "SSH host query and OpenSSH configuration manager extension for Pi",
+  "name": "pi-ssh-manager-workspace",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Monorepo for pi-ssh-manager and ssh-manager-mcp",
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.19.0"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/onprs/Pi-SSH-Manager.git"
@@ -15,34 +19,17 @@
   "bugs": {
     "url": "https://github.com/onprs/Pi-SSH-Manager/issues"
   },
-  "keywords": [
-    "pi-package",
-    "pi-extension",
-    "ssh",
-    "openssh",
-    "ssh-config"
-  ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./packages/pi-ssh-manager/src/index.ts"
     ],
     "changelogPath": "./CHANGELOG.md"
   },
-  "files": [
-    "src",
-    "CHANGELOG.md",
-    "LICENSE",
-    "README.md"
-  ],
   "scripts": {
-    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
-    "test": "node --experimental-strip-types --test",
-    "check": "npm run typecheck && npm test"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "typecheck": "node ./node_modules/typescript/bin/tsc -p ./tsconfig.json --noEmit && npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "test": "node --experimental-strip-types --test ./packages/*/test/*.test.ts",
+    "check": "npm run typecheck && npm run build && npm test"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.6.0",

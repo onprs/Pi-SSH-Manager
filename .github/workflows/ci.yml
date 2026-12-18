@@ -30,8 +30,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run typecheck and tests
+      - name: Run typecheck, build, and tests
         run: npm run check
 
       - name: Verify package contents
-        run: npm pack --dry-run
+        run: npm pack --dry-run -w pi-ssh-manager -w ssh-manager-mcp

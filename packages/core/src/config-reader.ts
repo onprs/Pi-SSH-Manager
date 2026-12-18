@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import type { Stats } from "node:fs";
 import { lstat, opendir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { SshManagerError, localize, type SshManagerLocale } from "./errors.ts";
 
 const MAX_CONFIG_FILES = 128;
 const MAX_CONFIG_FILE_BYTES = 1024 * 1024;
@@ -64,6 +65,16 @@ const HIDDEN_OPTIONS = new Set([
   "permitlocalcommand",
 ]);
 
+export type WarningCategory =
+  | "dynamic_include_rejected"
+  | "network_or_ambiguous_path_rejected"
+  | "sensitive_file_rejected"
+  | "include_cycle"
+  | "match_not_evaluated"
+  | "value_truncated"
+  | "resource_limit"
+  | "other";
+
 export interface SshConfigSource {
   path: string;
   line: number;
@@ -97,6 +108,7 @@ export interface SshConfigReadOptions {
   homeDir?: string;
   configPath?: string;
   signal?: AbortSignal;
+  locale?: SshManagerLocale;
 }
 
 type ConfigDirective = {
@@ -128,6 +140,7 @@ type ParseBudget = {
   configFiles: Set<string>;
   warnings: string[];
   warningCategories: Set<string>;
+  locale: SshManagerLocale;
   signal?: AbortSignal;
 };
 
@@ -144,13 +157,14 @@ type EvaluationState = {
   hasUnevaluatedMatch: boolean;
 };
 
-const snapshotDocuments = new WeakMap<SshConfigSnapshot, ConfigDocument[]>();
+const snapshotContext = new WeakMap<SshConfigSnapshot, { documents: ConfigDocument[]; locale: SshManagerLocale }>();
 
 export async function readSshConfig(
   options: SshConfigReadOptions = {},
 ): Promise<SshConfigSnapshot> {
   const homeDir = path.resolve(options.homeDir ?? homedir());
   const configPath = path.resolve(options.configPath ?? path.join(homeDir, ".ssh", "config"));
+  const locale: SshManagerLocale = options.locale ?? "zh";
   const budget: ParseBudget = {
     count: 0,
     totalBytes: 0,
@@ -160,6 +174,7 @@ export async function readSshConfig(
     configFiles: new Set<string>(),
     warnings: [],
     warningCategories: new Set<string>(),
+    locale,
     signal: options.signal,
   };
   budget.signal?.throwIfAborted();
@@ -174,7 +189,7 @@ export async function readSshConfig(
       warnings: budget.warnings,
       warningCategories: [...budget.warningCategories],
     };
-    snapshotDocuments.set(snapshot, []);
+    snapshotContext.set(snapshot, { documents: [], locale });
     return snapshot;
   }
 
@@ -193,33 +208,76 @@ export async function readSshConfig(
     warnings: budget.warnings,
     warningCategories: [...budget.warningCategories].sort((left, right) => left.localeCompare(right, "en")),
   };
-  snapshotDocuments.set(snapshot, documents);
+  snapshotContext.set(snapshot, { documents, locale });
   return snapshot;
 }
 
-export function resolveSshHost(snapshot: SshConfigSnapshot, requestedAlias: string): ResolvedSshHost {
+export function resolveSshHost(
+  snapshot: SshConfigSnapshot,
+  requestedAlias: string,
+  localeOverride?: SshManagerLocale,
+): ResolvedSshHost {
+  const context = snapshotContext.get(snapshot);
+  const locale = localeOverride ?? context?.locale ?? "zh";
   const alias = requestedAlias.trim();
   const summary = snapshot.hosts.find((host) => host.alias === alias);
   if (!summary) {
-    throw new Error(`[HOST_NOT_FOUND] OpenSSH 配置中没有主机别名：${requestedAlias}`);
+    throw new SshManagerError(
+      "HOST_NOT_FOUND",
+      localize(
+        locale,
+        `OpenSSH 配置中没有主机别名：${requestedAlias}`,
+        `Host alias not found in OpenSSH configuration: ${requestedAlias}`,
+      ),
+    );
   }
 
-  const evaluated = evaluateHost(snapshotDocuments.get(snapshot) ?? [], summary.alias);
+  const evaluated = evaluateHost(context?.documents ?? [], summary.alias);
   const options = Object.fromEntries(
     [...evaluated.options.entries()].sort(([left], [right]) => left.localeCompare(right, "en")),
   );
   const warnings = [...snapshot.warnings];
+  const categories = new Set(snapshot.warningCategories);
+
   if (evaluated.hasUnevaluatedMatch) {
-    warnings.push("配置包含无法安全求值的 Match 条件；结果未包含这些条件块中的选项。");
+    warnings.push(
+      localize(
+        locale,
+        "配置包含无法安全求值的 Match 条件；结果未包含这些条件块中的选项。",
+        "Configuration contains Match conditions that cannot be safely evaluated statically; options inside those blocks are omitted.",
+      ),
+    );
+    categories.add("match_not_evaluated");
   }
   if (evaluated.matchedBlocksTruncated) {
-    warnings.push(`匹配配置块超过上限 ${MAX_MATCHED_BLOCKS}，来源列表已截断。`);
+    warnings.push(
+      localize(
+        locale,
+        `匹配配置块超过上限 ${MAX_MATCHED_BLOCKS}，来源列表已截断。`,
+        `Matched config blocks exceeded limit ${MAX_MATCHED_BLOCKS}; source list truncated.`,
+      ),
+    );
+    categories.add("resource_limit");
   }
   if (evaluated.multiValuesTruncated) {
-    warnings.push(`多值配置项超过上限 ${MAX_MULTI_VALUE_COUNT}，其余值已截断。`);
+    warnings.push(
+      localize(
+        locale,
+        `多值配置项超过上限 ${MAX_MULTI_VALUE_COUNT}，其余值已截断。`,
+        `Multi-value option exceeded limit ${MAX_MULTI_VALUE_COUNT}; extra values truncated.`,
+      ),
+    );
+    categories.add("resource_limit");
   }
   if (evaluated.optionValuesTruncated) {
-    warnings.push(`配置值超过长度上限 ${MAX_OPTION_VALUE_LENGTH}，返回值已截断。`);
+    warnings.push(
+      localize(
+        locale,
+        `配置值超过长度上限 ${MAX_OPTION_VALUE_LENGTH}，返回值已截断。`,
+        `Option value exceeded length limit ${MAX_OPTION_VALUE_LENGTH}; returned value truncated.`,
+      ),
+    );
+    categories.add("value_truncated");
   }
 
   return {
@@ -229,10 +287,7 @@ export function resolveSshHost(snapshot: SshConfigSnapshot, requestedAlias: stri
     hiddenOptions: [...evaluated.hiddenOptions].sort((left, right) => left.localeCompare(right, "en")),
     unsupportedOptions: [...evaluated.unsupportedOptions].sort(),
     warnings,
-    warningCategories: [...new Set([
-      ...snapshot.warningCategories,
-      ...warnings.map(classifyWarning),
-    ])].sort((left, right) => left.localeCompare(right, "en")),
+    warningCategories: [...categories].sort((left, right) => left.localeCompare(right, "en")),
   };
 }
 
@@ -244,23 +299,56 @@ async function loadConfigDocument(
   stack: Set<string>,
 ): Promise<ConfigDocument | undefined> {
   budget.signal?.throwIfAborted();
+  const locale = budget.locale;
   if (budget.nodeCount >= MAX_CONFIG_NODES) {
-    addWarning(budget, `配置节点超过上限 ${MAX_CONFIG_NODES}，其余配置已忽略。`);
+    addWarning(
+      budget,
+      "resource_limit",
+      localize(
+        locale,
+        `配置节点超过上限 ${MAX_CONFIG_NODES}，其余配置已忽略。`,
+        `Config node limit (${MAX_CONFIG_NODES}) exceeded; remaining entries ignored.`,
+      ),
+    );
     return undefined;
   }
   if (isSensitiveSshDataFile(requestedPath)) {
-    addWarning(budget, `Include 指向已知 SSH 密钥或主机记录文件，已忽略：${path.basename(requestedPath)}`);
+    addWarning(
+      budget,
+      "sensitive_file_rejected",
+      localize(
+        locale,
+        `Include 指向已知 SSH 密钥或主机记录文件，已忽略：${path.basename(requestedPath)}`,
+        `Include target looks like a sensitive SSH key or host record file and was ignored: ${path.basename(requestedPath)}`,
+      ),
+    );
     return undefined;
   }
   if (process.platform === "win32" && isUncPath(requestedPath)) {
-    addWarning(budget, "配置文件指向 UNC 路径；为避免隐式网络文件访问，已忽略。");
+    addWarning(
+      budget,
+      "network_or_ambiguous_path_rejected",
+      localize(
+        locale,
+        "配置文件指向 UNC 路径；为避免隐式网络文件访问，已忽略。",
+        "Config file points to a UNC path; ignored to prevent implicit network file access.",
+      ),
+    );
     return undefined;
   }
   if (process.platform === "win32" && !(await isSafeWindowsIncludePath(requestedPath, budget))) {
     return undefined;
   }
   if (budget.count >= MAX_CONFIG_FILES) {
-    addWarning(budget, `配置文件数量超过上限 ${MAX_CONFIG_FILES}，其余 Include 已忽略。`);
+    addWarning(
+      budget,
+      "resource_limit",
+      localize(
+        locale,
+        `配置文件数量超过上限 ${MAX_CONFIG_FILES}，其余 Include 已忽略。`,
+        `Config file count exceeded limit ${MAX_CONFIG_FILES}; remaining Include directives ignored.`,
+      ),
+    );
     return undefined;
   }
 
@@ -275,17 +363,37 @@ async function loadConfigDocument(
   budget.signal?.throwIfAborted();
   if (!fileStats.isFile()) return undefined;
   if (fileStats.size > MAX_CONFIG_FILE_BYTES) {
-    addWarning(budget, `配置文件超过 ${MAX_CONFIG_FILE_BYTES} 字节，已忽略：${canonicalPath}`);
+    addWarning(
+      budget,
+      "resource_limit",
+      localize(
+        locale,
+        `配置文件超过 ${MAX_CONFIG_FILE_BYTES} 字节，已忽略：${canonicalPath}`,
+        `Config file exceeds ${MAX_CONFIG_FILE_BYTES} bytes and was ignored: ${canonicalPath}`,
+      ),
+    );
     return undefined;
   }
   if (budget.totalBytes + fileStats.size > MAX_TOTAL_CONFIG_BYTES) {
-    addWarning(budget, `配置文件总大小超过 ${MAX_TOTAL_CONFIG_BYTES} 字节，其余 Include 已忽略。`);
+    addWarning(
+      budget,
+      "resource_limit",
+      localize(
+        locale,
+        `配置文件总大小超过 ${MAX_TOTAL_CONFIG_BYTES} 字节，其余 Include 已忽略。`,
+        `Total config bytes exceeded limit ${MAX_TOTAL_CONFIG_BYTES}; remaining Include directives ignored.`,
+      ),
+    );
     return undefined;
   }
 
   const stackKey = normalizePathKey(canonicalPath);
   if (stack.has(stackKey)) {
-    addWarning(budget, `检测到循环 Include，已忽略：${canonicalPath}`);
+    addWarning(
+      budget,
+      "include_cycle",
+      localize(locale, `检测到循环 Include，已忽略：${canonicalPath}`, `Detected Include cycle; ignored: ${canonicalPath}`),
+    );
     return undefined;
   }
 
@@ -310,7 +418,15 @@ async function loadConfigDocument(
       if (parsed.keyword === "host") {
         const validPatterns = parsed.arguments.filter((pattern) => pattern.length <= MAX_HOST_PATTERN_LENGTH);
         if (validPatterns.length !== parsed.arguments.length) {
-          addWarning(budget, `Host 模式超过长度上限 ${MAX_HOST_PATTERN_LENGTH}，已忽略：${canonicalPath}:${index + 1}`);
+          addWarning(
+            budget,
+            "value_truncated",
+            localize(
+              locale,
+              `Host 模式超过长度上限 ${MAX_HOST_PATTERN_LENGTH}，已忽略：${canonicalPath}:${index + 1}`,
+              `Host pattern exceeds length limit ${MAX_HOST_PATTERN_LENGTH} and was ignored: ${canonicalPath}:${index + 1}`,
+            ),
+          );
         }
         if (!reserveConfigNode(budget)) break;
         nodes.push({ kind: "directive", ...parsed, arguments: validPatterns, source });
@@ -325,13 +441,21 @@ async function loadConfigDocument(
     for (const includePattern of parsed.arguments) {
       budget.signal?.throwIfAborted();
       if (budget.includePatterns >= MAX_INCLUDE_PATTERNS) {
-        addWarning(budget, `Include 模式数量超过上限 ${MAX_INCLUDE_PATTERNS}，其余模式已忽略。`);
+        addWarning(
+          budget,
+          "resource_limit",
+          localize(
+            locale,
+            `Include 模式数量超过上限 ${MAX_INCLUDE_PATTERNS}，其余模式已忽略。`,
+            `Include pattern count exceeded limit ${MAX_INCLUDE_PATTERNS}; remaining patterns ignored.`,
+          ),
+        );
         break;
       }
       budget.includePatterns += 1;
-      const unsupportedReason = getUnsupportedIncludeReason(includePattern);
-      if (unsupportedReason) {
-        addWarning(budget, `${unsupportedReason}：${canonicalPath}:${index + 1}`);
+      const unsupported = getUnsupportedIncludeIssue(includePattern, locale);
+      if (unsupported) {
+        addWarning(budget, unsupported.category, `${unsupported.reason}${localize(locale, "：", ": ")}${canonicalPath}:${index + 1}`);
         continue;
       }
 
@@ -384,7 +508,15 @@ function collectDeclaredHosts(
           continue;
         }
         if (hosts.size >= MAX_DISCOVERED_HOSTS) {
-          addWarning(budget, `主机别名超过上限 ${MAX_DISCOVERED_HOSTS}，其余别名已忽略。`);
+          addWarning(
+            budget,
+            "resource_limit",
+            localize(
+              budget.locale,
+              `主机别名超过上限 ${MAX_DISCOVERED_HOSTS}，其余别名已忽略。`,
+              `Discovered host aliases exceeded limit ${MAX_DISCOVERED_HOSTS}; remaining aliases ignored.`,
+            ),
+          );
           limitReached = true;
           return;
         }
@@ -603,25 +735,64 @@ function splitDirective(tokens: string[]): { keyword: string; arguments: string[
   return { keyword, arguments: argumentsList };
 }
 
-function getUnsupportedIncludeReason(rawPattern: string): string | undefined {
+function getUnsupportedIncludeIssue(
+  rawPattern: string,
+  locale: SshManagerLocale,
+): { category: WarningCategory; reason: string } | undefined {
   if (rawPattern.length > MAX_INCLUDE_PATTERN_LENGTH) {
-    return `Include 模式超过长度上限 ${MAX_INCLUDE_PATTERN_LENGTH}，已忽略`;
+    return {
+      category: "value_truncated",
+      reason: localize(
+        locale,
+        `Include 模式超过长度上限 ${MAX_INCLUDE_PATTERN_LENGTH}，已忽略`,
+        `Include pattern exceeds length limit ${MAX_INCLUDE_PATTERN_LENGTH} and was ignored`,
+      ),
+    };
   }
   const unsupportedTokens = [...rawPattern.matchAll(/%([A-Za-z%])/g)]
     .map((match) => match[1])
     .filter((token) => token !== "d" && token !== "%");
   if (unsupportedTokens.length > 0) {
-    return `Include 使用了无法静态求值的 token（${[...new Set(unsupportedTokens)].map((token) => `%${token}`).join(", ")}），已忽略`;
+    const tokensText = [...new Set(unsupportedTokens)].map((token) => `%${token}`).join(", ");
+    return {
+      category: "dynamic_include_rejected",
+      reason: localize(
+        locale,
+        `Include 使用了无法静态求值的 token（${tokensText}），已忽略`,
+        `Include uses token(s) that cannot be statically evaluated (${tokensText}) and was ignored`,
+      ),
+    };
   }
   if (rawPattern.startsWith("~") && rawPattern !== "~" && !rawPattern.startsWith("~/") && !rawPattern.startsWith("~\\")) {
-    return "Include 使用了无法静态解析的其他用户主目录，已忽略";
+    return {
+      category: "other",
+      reason: localize(
+        locale,
+        "Include 使用了无法静态解析的其他用户主目录，已忽略",
+        "Include targets another user's home directory that cannot be resolved statically; ignored",
+      ),
+    };
   }
   if (process.platform === "win32") {
     if (rawPattern.startsWith("\\") || rawPattern.startsWith("//")) {
-      return "Include 指向 UNC 路径；为避免隐式网络文件访问，已忽略";
+      return {
+        category: "network_or_ambiguous_path_rejected",
+        reason: localize(
+          locale,
+          "Include 指向 UNC 路径；为避免隐式网络文件访问，已忽略",
+          "Include points to a UNC path; ignored to prevent implicit network file access",
+        ),
+      };
     }
     if (/^\/(?![a-zA-Z]\/)/.test(rawPattern)) {
-      return "Include 使用了无法确定 MSYS 根目录的 POSIX 绝对路径，已忽略";
+      return {
+        category: "network_or_ambiguous_path_rejected",
+        reason: localize(
+          locale,
+          "Include 使用了无法确定 MSYS 根目录的 POSIX 绝对路径，已忽略",
+          "Include uses an ambiguous POSIX absolute path on Windows; ignored",
+        ),
+      };
     }
   }
   return undefined;
@@ -680,7 +851,15 @@ async function expandIncludePattern(
       for await (const entry of directory) {
         budget.signal?.throwIfAborted();
         if (budget.directoryEntries >= MAX_DIRECTORY_ENTRIES) {
-          addWarning(budget, `Include 目录扫描超过上限 ${MAX_DIRECTORY_ENTRIES} 项，整个模式已忽略。`);
+          addWarning(
+            budget,
+            "resource_limit",
+            localize(
+              budget.locale,
+              `Include 目录扫描超过上限 ${MAX_DIRECTORY_ENTRIES} 项，整个模式已忽略。`,
+              `Include directory scan exceeded limit ${MAX_DIRECTORY_ENTRIES} entries; pattern ignored.`,
+            ),
+          );
           return [];
         }
         budget.directoryEntries += 1;
@@ -688,7 +867,15 @@ async function expandIncludePattern(
         if (!globMatches(entry.name, segment, process.platform === "win32")) continue;
         nextCandidates.push(path.join(candidate, entry.name));
         if (nextCandidates.length > MAX_INCLUDE_MATCHES) {
-          addWarning(budget, `单个 Include 模式匹配超过上限 ${MAX_INCLUDE_MATCHES} 项，整个模式已忽略。`);
+          addWarning(
+            budget,
+            "resource_limit",
+            localize(
+              budget.locale,
+              `单个 Include 模式匹配超过上限 ${MAX_INCLUDE_MATCHES} 项，整个模式已忽略。`,
+              `Include pattern matched more than ${MAX_INCLUDE_MATCHES} files; pattern ignored.`,
+            ),
+          );
           return [];
         }
       }
@@ -725,7 +912,15 @@ function isUncPath(value: string): boolean {
 
 async function isSafeWindowsIncludePath(candidate: string, budget: ParseBudget): Promise<boolean> {
   if (isUncPath(candidate)) {
-    addWarning(budget, "Include 解析为 UNC 路径；为避免隐式网络文件访问，整个模式已忽略。");
+    addWarning(
+      budget,
+      "network_or_ambiguous_path_rejected",
+      localize(
+        budget.locale,
+        "Include 解析为 UNC 路径；为避免隐式网络文件访问，整个模式已忽略。",
+        "Include resolved to a UNC path; pattern ignored to prevent implicit network file access.",
+      ),
+    );
     return false;
   }
   try {
@@ -736,7 +931,15 @@ async function isSafeWindowsIncludePath(candidate: string, budget: ParseBudget):
       ? linkTarget
       : path.resolve(path.dirname(candidate), linkTarget);
     if (isUncPath(linkTarget) || isUncPath(resolvedTarget)) {
-      addWarning(budget, "Windows Include 链接指向 UNC 路径；为避免隐式网络文件访问，整个模式已忽略。");
+      addWarning(
+        budget,
+        "network_or_ambiguous_path_rejected",
+        localize(
+          budget.locale,
+          "Windows Include 链接指向 UNC 路径；为避免隐式网络文件访问，整个模式已忽略。",
+          "Windows Include symlink targets a UNC path; pattern ignored to prevent implicit network file access.",
+        ),
+      );
       return false;
     }
   } catch {
@@ -793,32 +996,35 @@ function normalizePathKey(value: string): string {
 
 function reserveConfigNode(budget: ParseBudget): boolean {
   if (budget.nodeCount >= MAX_CONFIG_NODES) {
-    addWarning(budget, `配置节点超过上限 ${MAX_CONFIG_NODES}，其余配置已忽略。`);
+    addWarning(
+      budget,
+      "resource_limit",
+      localize(
+        budget.locale,
+        `配置节点超过上限 ${MAX_CONFIG_NODES}，其余配置已忽略。`,
+        `Config node limit (${MAX_CONFIG_NODES}) exceeded; remaining entries ignored.`,
+      ),
+    );
     return false;
   }
   budget.nodeCount += 1;
   return true;
 }
 
-function classifyWarning(warning: string): string {
-  if (warning.includes("无法静态求值的 token")) return "dynamic_include_rejected";
-  if (warning.includes("UNC") || warning.includes("MSYS 根目录")) return "network_or_ambiguous_path_rejected";
-  if (warning.includes("SSH 密钥或主机记录")) return "sensitive_file_rejected";
-  if (warning.includes("循环 Include")) return "include_cycle";
-  if (warning.includes("Match 条件")) return "match_not_evaluated";
-  if (warning.includes("截断") || warning.includes("长度上限")) return "value_truncated";
-  if (warning.includes("超过上限") || warning.includes("总大小")) return "resource_limit";
-  return "other";
-}
-
-function addWarning(budget: ParseBudget, warning: string): void {
-  budget.warningCategories.add(classifyWarning(warning));
+function addWarning(budget: ParseBudget, category: WarningCategory, warning: string): void {
+  budget.warningCategories.add(category);
   if (budget.warnings.includes(warning)) return;
   if (budget.warnings.length < MAX_WARNINGS - 1) {
     budget.warnings.push(warning);
     return;
   }
   if (budget.warnings.length === MAX_WARNINGS - 1) {
-    budget.warnings.push(`警告数量超过上限 ${MAX_WARNINGS - 1}，其余警告已省略。`);
+    budget.warnings.push(
+      localize(
+        budget.locale,
+        `警告数量超过上限 ${MAX_WARNINGS - 1}，其余警告已省略。`,
+        `Warning limit (${MAX_WARNINGS - 1}) exceeded; remaining warnings omitted.`,
+      ),
+    );
   }
 }

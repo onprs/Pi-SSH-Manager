@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readSshConfig, resolveSshHost } from "../src/config-reader.ts";
-import { registerSshManager } from "../src/index.ts";
+import { readSshConfig, registerSshManager, resolveSshHost } from "../src/index.ts";
 
 describe("OpenSSH 静态配置读取与工具查询边界", () => {
   it("递归解析 Include、通配/否定 Host、隐藏危险指令并执行资源与敏感文件防护", async () => {

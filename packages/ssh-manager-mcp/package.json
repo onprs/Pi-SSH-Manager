@@ -1,0 +1,52 @@
+{
+  "name": "ssh-manager-mcp",
+  "version": "0.1.0",
+  "description": "Standalone MCP server for querying and managing OpenSSH host configurations",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/onprs/Pi-SSH-Manager.git",
+    "directory": "packages/ssh-manager-mcp"
+  },
+  "homepage": "https://github.com/onprs/Pi-SSH-Manager/tree/main/packages/ssh-manager-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/onprs/Pi-SSH-Manager/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ssh",
+    "openssh",
+    "ssh-config"
+  ],
+  "bin": {
+    "ssh-manager-mcp": "dist/ssh-manager-mcp/src/cli.js"
+  },
+  "main": "./dist/ssh-manager-mcp/src/server.js",
+  "types": "./dist/ssh-manager-mcp/src/server.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/ssh-manager-mcp/src/server.d.ts",
+      "import": "./dist/ssh-manager-mcp/src/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && node ../../node_modules/typescript/bin/tsc -p ./tsconfig.build.json",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p ./tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --test ./test/*.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.0.0"
+  }
+}
